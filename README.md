@@ -37,9 +37,10 @@ gh attestation verify <file> --repo ypsilonmeister/clipboard-translator
 | Windows 10/11 x64 | install script, Scoop, or `Portable-Clipboard-Translator-Windows-x64-<version>.zip` | [Windows](#install-windows-1011-x64) |
 | Mac with Apple silicon (M1 or later) | `clipboard-translator-macos-arm64-<version>.zip` | [macOS](#macos-macos-13) |
 | Mac with an Intel processor | `clipboard-translator-macos-amd64-<version>.zip` | [macOS](#macos-macos-13) |
-| Linux x86_64, X11 session | `clipboard-translator-linux-amd64-<version>.tar.gz` | [Linux](#linux-x11--wayland-experimental) |
+| Linux x86_64 | `clipboard-translator-linux-amd64-<version>.tar.gz` | [Linux](#linux-x11--wayland-experimental) |
+| Linux aarch64 | `clipboard-translator-linux-arm64-<version>.tar.gz` | [Linux](#linux-x11--wayland-experimental) |
 
-macOS is supported (the builds are ad-hoc signed, not notarized; see the macOS section). Linux is experimental. Linux arm64 tarballs are published since v0.11.0, but the table lists only the x86_64 X11 build.
+macOS is supported (the builds are ad-hoc signed, not notarized; see the macOS section). Linux is experimental. Linux arm64 tarballs are available starting with v0.11.0.
 
 ## Install (Windows 10/11 x64)
 
@@ -265,13 +266,14 @@ manual testing. Cross-compilation with `CGO_ENABLED=0` only verifies portable lo
 
 ### Install steps
 
-For Linux x86_64, install the latest release with:
+On Linux x86_64 or aarch64, install the latest release with:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ypsilonmeister/clipboard-translator/main/install.sh | sh
 ```
 
-The installer verifies the release SHA-256, installs to
+The installer uses `uname -m` to select the archive (`amd64` for `x86_64`,
+`arm64` for `aarch64`). It verifies the release SHA-256, installs to
 `${XDG_DATA_HOME:-$HOME/.local/share}/clipboard-translator`, runs the bundled
 `setup.sh` (model/runtime downloads), adds an application-menu launcher, and starts
 the app. It checks dependencies and warns about unsupported sessions; it never
@@ -315,15 +317,20 @@ Manual fallback:
 1. Check your session with `echo "$XDG_SESSION_TYPE"`: use X11 (Xorg), or a Wayland
    desktop with the portals described under *Wayland workflow* below.
 2. Install the dependencies (Ubuntu 24.04, below), then download
-   `clipboard-translator-linux-amd64-<version>.tar.gz` and its `.sha256` file from Releases
-   (x86_64 only). Check it, extract it into a dedicated folder in your home directory and run it:
+   `clipboard-translator-linux-<arch>-<version>.tar.gz` and its `.sha256` file from Releases.
+   Use `amd64` if `uname -m` reports `x86_64`, or `arm64` if it reports `aarch64`.
+   In the folder containing both files, set `arch` and `version` to match your download,
+   then verify, extract and run it (example for arm64 on v1.0.0):
 
    ```bash
-   sha256sum -c clipboard-translator-linux-amd64-<version>.tar.gz.sha256
-   tar -xzf clipboard-translator-linux-amd64-<version>.tar.gz -C ~
-   cd ~/clipboard-translator-linux-amd64-<version>
-   bash setup.sh            # downloads the model and the official CPU runtime
-   ./clipboard-translator
+   arch=arm64
+   version=v1.0.0
+   name="clipboard-translator-linux-${arch}-${version}"
+   sha256sum -c "$name.tar.gz.sha256" &&
+     tar -xzf "$name.tar.gz" -C ~ &&
+     cd "$HOME/$name" &&
+     bash setup.sh &&         # downloads the model and the official CPU runtime
+     ./clipboard-translator
    ```
 
 The details below explain each part.
@@ -349,10 +356,9 @@ sudo apt-get install libgtk-3-0t64 libxtst6 xdg-utils libnotify-bin
 ```
 
 Extract the Linux `tar.gz` from Releases into a writable, dedicated directory in your home
-folder, then run:
+folder, then run the following commands from the extracted directory:
 
 ```bash
-cd clipboard-translator-linux-amd64-<version>
 bash setup.sh                  # downloads the model and official CPU runtime
 ./clipboard-translator
 # Optional, explicit Vulkan installation (requires a working Vulkan driver):
@@ -544,7 +550,7 @@ To build from source on Ubuntu 24.04 (Go 1.21+ and a C compiler required):
 ```bash
 sudo apt-get install build-essential pkg-config libgtk-3-dev libx11-dev libxtst-dev
 bash tools/package-linux.sh dev
-# Extract dist/clipboard-translator-linux-amd64-dev.tar.gz to a writable directory.
+# Extract dist/clipboard-translator-linux-<arch>-dev.tar.gz to a writable directory.
 ```
 
 `CGO_ENABLED=0` builds keep the logic testable but cannot run the Linux desktop app.
