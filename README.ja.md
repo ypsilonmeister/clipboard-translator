@@ -36,9 +36,10 @@ gh attestation verify <file> --repo ypsilonmeister/clipboard-translator
 | Windows 10/11 x64 | インストールスクリプト、Scoop、または `Portable-Clipboard-Translator-Windows-x64-<version>.zip` | [Windows](#インストールwindows-1011-x64) |
 | Apple シリコンの Mac(M1 以降) | `clipboard-translator-macos-arm64-<version>.zip` | [macOS](#macosmacos-13-以降) |
 | Intel プロセッサの Mac | `clipboard-translator-macos-amd64-<version>.zip` | [macOS](#macosmacos-13-以降) |
-| Linux x86_64(X11 セッション) | `clipboard-translator-linux-amd64-<version>.tar.gz` | [Linux](#linuxx11wayland実験的対応) |
+| Linux x86_64 | `clipboard-translator-linux-amd64-<version>.tar.gz` | [Linux](#linuxx11wayland実験的対応) |
+| Linux aarch64 | `clipboard-translator-linux-arm64-<version>.tar.gz` | [Linux](#linuxx11wayland実験的対応) |
 
-macOS は正式対応です(ビルドは ad-hoc 署名で、公証はされていません。macOS の項を参照)。Linux は実験的対応です。Linux arm64 の tar.gz は v0.11.0 から配布していますが、上の表に載せているのは x86_64・X11 用だけです。
+macOS は正式対応です(ビルドは ad-hoc 署名で、公証はされていません。macOS の項を参照)。Linux は実験的対応です。Linux arm64 の tar.gz は v0.11.0 から配布しています。
 
 ## インストール(Windows 10/11 x64)
 
@@ -247,13 +248,14 @@ CI は Apple Silicon／Intel の両方で、AppKit、クリップボード、Car
 
 ### インストール手順
 
-Linux x86_64 では、次のコマンドで最新リリースをインストールできます。
+Linux x86_64 または aarch64 では、次のコマンドで最新リリースをインストールできます。
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ypsilonmeister/clipboard-translator/main/install.sh | sh
 ```
 
-リリースの SHA-256 を検証し、`${XDG_DATA_HOME:-$HOME/.local/share}/clipboard-translator`
+インストーラーは `uname -m` の結果に応じてアーカイブを選びます（`x86_64` は `amd64`、
+`aarch64` は `arm64`）。リリースの SHA-256 を検証し、`${XDG_DATA_HOME:-$HOME/.local/share}/clipboard-translator`
 へ配置します。同梱の `setup.sh` でモデルとランタイムを取得し、アプリメニューの
 ランチャーを登録して起動します。依存関係を確認し、未対応のセッションには警告します。
 sudo や apt は実行しません。不足パッケージは下記の Ubuntu 用コマンドで導入してください
@@ -296,15 +298,20 @@ sh install.sh --uninstall                 # /dev/tty で確認
 1. `echo "$XDG_SESSION_TYPE"` でセッションを確認します。X11（Xorg）、または下の
    「Wayland での操作」に記載した portal を備える Wayland デスクトップを使います。
 2. 依存パッケージ(下記の Ubuntu 24.04 の例)を入れたあと、Releases から
-   `clipboard-translator-linux-amd64-<version>.tar.gz` と `.sha256` ファイルをダウンロードします(x86_64 のみ)。
-   内容を確認し、ホーム以下の専用フォルダーに展開して実行します。
+   `clipboard-translator-linux-<arch>-<version>.tar.gz` と `.sha256` ファイルをダウンロードします。
+   `uname -m` が `x86_64` なら `amd64`、`aarch64` なら `arm64` を選びます。
+   両方のファイルを置いたフォルダーで、ダウンロードしたファイル名に合わせて
+   `arch` と `version` を設定し、検証・展開して実行します（以下は arm64 の v1.0.0 の例です）。
 
    ```bash
-   sha256sum -c clipboard-translator-linux-amd64-<version>.tar.gz.sha256
-   tar -xzf clipboard-translator-linux-amd64-<version>.tar.gz -C ~
-   cd ~/clipboard-translator-linux-amd64-<version>
-   bash setup.sh            # モデルと公式 CPU ランタイムを取得
-   ./clipboard-translator
+   arch=arm64
+   version=v1.0.0
+   name="clipboard-translator-linux-${arch}-${version}"
+   sha256sum -c "$name.tar.gz.sha256" &&
+     tar -xzf "$name.tar.gz" -C ~ &&
+     cd "$HOME/$name" &&
+     bash setup.sh &&         # モデルと公式 CPU ランタイムを取得
+     ./clipboard-translator
    ```
 
 以下に、それぞれの詳細を説明します。
@@ -330,10 +337,9 @@ Ubuntu 24.04 では、実行に必要なパッケージを入れます。
 sudo apt-get install libgtk-3-0t64 libxtst6 xdg-utils libnotify-bin
 ```
 
-Releases の Linux 用 `tar.gz` をホーム以下の書き込み可能な専用フォルダーに展開し、実行します。
+Releases の Linux 用 `tar.gz` をホーム以下の書き込み可能な専用フォルダーに展開し、展開先のフォルダーで次のコマンドを実行します。
 
 ```bash
-cd clipboard-translator-linux-amd64-<version>
 bash setup.sh                  # モデルと公式 CPU ランタイムを取得
 ./clipboard-translator
 # Vulkan ドライバーが使える環境で、明示的に追加する場合:
@@ -504,7 +510,7 @@ Ubuntu 24.04 上でソースからビルドする場合（Go 1.21 以降と C �
 ```bash
 sudo apt-get install build-essential pkg-config libgtk-3-dev libx11-dev libxtst-dev
 bash tools/package-linux.sh dev
-# dist/clipboard-translator-linux-amd64-dev.tar.gz を書き込み可能なフォルダーへ展開します。
+# dist/clipboard-translator-linux-<arch>-dev.tar.gz を書き込み可能なフォルダーへ展開します。
 ```
 
 `CGO_ENABLED=0` のビルドはロジックのテスト用で、Linux のデスクトップ機能は使えません。
