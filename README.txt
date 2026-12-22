@@ -26,6 +26,9 @@ INSTALL
 
 TRAY MENU (right-click the icon)
   Cancel translation          shown while a translation runs
+  Translate again as ...      translates the last text in the opposite direction and
+                              replaces the translation on the clipboard (language
+                              pairs only; text already pasted is not changed)
   Recent translations         last 10, kept in memory only; click to copy again
   Settings...                 opens a settings page in your browser: hotkeys (each
                               with its own languages), auto-paste, the longest text,

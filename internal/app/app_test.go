@@ -348,7 +348,7 @@ func TestBuildMenuExactLabels(t *testing.T) {
 					if nModels >= 2 {
 						want = append(want, "Translation model")
 					}
-					want = append(want, "Recent translations (click to copy)", "---", update, "Open config.json", "---", "Built with PLaMo (license)", "Clipboard Translator 1.0.0")
+					want = append(want, "Translate again the other way", "Recent translations (click to copy)", "---", update, "Open config.json", "---", "Built with PLaMo (license)", "Clipboard Translator 1.0.0")
 					items := a.buildMenu()
 					var got []string
 					for _, it := range items {

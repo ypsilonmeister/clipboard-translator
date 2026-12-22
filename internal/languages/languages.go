@@ -11,6 +11,15 @@ import (
 // target-only profile: the model then detects the source language itself.
 type Direction struct{ Source, Target string }
 
+// Reversed is the opposite direction. It reports false when either side is
+// missing: a target-only direction has no source to translate into.
+func (d Direction) Reversed() (Direction, bool) {
+	if d.Source == "" || d.Target == "" {
+		return Direction{}, false
+	}
+	return Direction{Source: d.Target, Target: d.Source}, true
+}
+
 // A language pair decides which way a selection is translated. The model
 // (PLaMo 3 Translate) takes lowercase codes and, per its model card, covers the
 // 53 languages below. The direction is read from the script of the text, so two

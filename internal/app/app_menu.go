@@ -32,6 +32,7 @@ const (
 	cmdTranslateAPIToggle   = platform.FirstAppCommand + 14
 	cmdCopyConnectionInfo   = platform.FirstAppCommand + 15
 	cmdRegenerateToken      = platform.FirstAppCommand + 16
+	cmdRetranslate          = platform.FirstAppCommand + 17
 	cmdRetryDesktop         = platform.FirstAppCommand + 12
 	cmdChooseShortcuts      = platform.FirstAppCommand + 13
 	cmdModelBase            = platform.FirstAppCommand + 100 // + index into models.Catalog
@@ -156,6 +157,8 @@ func (a *app) buildMenu() []platform.MenuItem {
 	if len(modelSub) >= 2 {
 		items = append(items, platform.MenuItem{Label: "Translation model", Sub: modelSub})
 	}
+	again, canRetranslate, _ := a.retranslateState()
+	items = append(items, platform.MenuItem{ID: cmdRetranslate, Label: again, Disabled: !canRetranslate})
 	var recent, copyOptions []platform.MenuItem
 	for i, e := range a.hist.Items() {
 		recent = append(recent, platform.MenuItem{ID: cmdHistoryBase + i, Label: historyLabel(e)})
@@ -166,6 +169,11 @@ func (a *app) buildMenu() []platform.MenuItem {
 	}
 	if len(recent) == 0 {
 		recent = []platform.MenuItem{{Label: "(nothing yet)", Disabled: true}}
+		if a.lastJob.holdsText() {
+			// A translation equal to its source is not in the list, but its text
+			// is still kept for "Translate again".
+			recent = append(recent, platform.MenuItem{Separator: true}, platform.MenuItem{ID: cmdHistoryClear, Label: "Clear history"})
+		}
 	} else {
 		recent = append(recent, platform.MenuItem{Label: "Copy original or both", Sub: copyOptions}, platform.MenuItem{Separator: true}, platform.MenuItem{ID: cmdHistoryClear, Label: "Clear history"})
 	}
@@ -212,6 +220,8 @@ func (a *app) handleCommand(id int) {
 		}
 	case id == cmdTranslateClipboard:
 		a.startClipboardTranslation()
+	case id == cmdRetranslate:
+		a.retranslateLast()
 	case id == cmdRetryDesktop:
 		a.retryDesktop()
 	case id == cmdChooseShortcuts:
@@ -238,6 +248,7 @@ func (a *app) handleCommand(id int) {
 		a.showQuickstart()
 	case id == cmdHistoryClear:
 		a.hist.Clear()
+		a.lastJob = nil
 	case id == cmdCheckUpdate:
 		a.startUpdateCheck()
 	case id == cmdDoUpdate:

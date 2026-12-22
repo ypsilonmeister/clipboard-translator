@@ -62,6 +62,14 @@ func PasteShortcut() string {
 	return "Ctrl+V"
 }
 
+// UndoShortcut is only named in messages; the app never sends it.
+func UndoShortcut() string {
+	if runtime.GOOS == "darwin" {
+		return "Cmd+Z"
+	}
+	return "Ctrl+Z"
+}
+
 // CompletionNotification returns the generic title and body for the
 // completion notification. It deliberately omits the source text,
 // translation, and language names so sensitive text is not leaked on
