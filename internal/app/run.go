@@ -38,6 +38,8 @@ type result struct {
 	capturedAt           time.Time
 	action               string
 	origin               platform.NoticeOrigin // OriginHotkey for a hotkey press (Issue #67)
+	profile              config.Profile        // as it was when the job started
+	retranslation        *retranslation        // set only for "Translate again"
 }
 
 func appDir() (string, error) {

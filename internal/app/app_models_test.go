@@ -954,7 +954,7 @@ func TestTranslationModelMenuInstalledCounts(t *testing.T) {
 
 			items := a.buildMenu()
 			var topLabels []string
-			unloadIdx, modelSubIdx, recentIdx := -1, -1, -1
+			unloadIdx, modelSubIdx, againIdx, recentIdx := -1, -1, -1, -1
 			for idx, it := range items {
 				if !it.Separator {
 					topLabels = append(topLabels, it.Label)
@@ -964,6 +964,8 @@ func TestTranslationModelMenuInstalledCounts(t *testing.T) {
 					unloadIdx = idx
 				case "Translation model":
 					modelSubIdx = idx
+				case "Translate again the other way":
+					againIdx = idx
 				case "Recent translations (click to copy)":
 					recentIdx = idx
 				}
@@ -983,8 +985,8 @@ func TestTranslationModelMenuInstalledCounts(t *testing.T) {
 			if modelSubIdx == -1 {
 				t.Fatalf("Translation model missing for %d installed models: %v", n, topLabels)
 			}
-			if modelSubIdx != unloadIdx+1 || recentIdx != modelSubIdx+1 {
-				t.Fatalf("Translation model must be immediately after Unload model and before Recent translations: unload=%d sub=%d recent=%d", unloadIdx, modelSubIdx, recentIdx)
+			if modelSubIdx != unloadIdx+1 || againIdx != modelSubIdx+1 || recentIdx != againIdx+1 {
+				t.Fatalf("Translation model must be immediately after Unload model, then Translate again and Recent translations: unload=%d sub=%d again=%d recent=%d", unloadIdx, modelSubIdx, againIdx, recentIdx)
 			}
 
 			sub := items[modelSubIdx].Sub

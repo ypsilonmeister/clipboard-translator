@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ypsilonmeister/clipboard-translator/internal/config"
+	"github.com/ypsilonmeister/clipboard-translator/internal/languages"
 	"github.com/ypsilonmeister/clipboard-translator/internal/llamaserver"
 	"github.com/ypsilonmeister/clipboard-translator/internal/models"
 	"github.com/ypsilonmeister/clipboard-translator/internal/platform"
@@ -111,7 +112,9 @@ type app struct {
 	chunkTotal             int
 	telephoneRound         int
 	telephoneTotal         int
-	generation             uint64 // bumped by every new request; older results are ignored
+	againLabel             string   // "English → Japanese" while "Translate again" runs
+	lastJob                *lastJob // what "Translate again" can repeat; memory only
+	generation             uint64   // bumped by every new request; older results are ignored
 	cancelCurrent          context.CancelFunc
 	translating            bool
 	translateStart         time.Time
@@ -1011,6 +1014,7 @@ func (a *app) resetTranslation() {
 	a.chunkTotal = 0
 	a.telephoneRound = 0
 	a.telephoneTotal = 0
+	a.againLabel = ""
 	if a.pendingDuringLoad != nil {
 		*a.pendingDuringLoad = -1
 	}
@@ -1044,6 +1048,14 @@ func (a *app) updateTranslationStatus() {
 	}
 	if a.telephoneTotal > 0 {
 		a.tray.SetStatus(fmt.Sprintf("Clipboard Translator - round %d of %d... (%ds)", a.telephoneRound, a.telephoneTotal, a.lastTranslSec))
+		return
+	}
+	if a.againLabel != "" {
+		chunk := ""
+		if a.chunkTotal > 1 {
+			chunk = fmt.Sprintf(", chunk %d of %d", a.chunkIndex, a.chunkTotal)
+		}
+		a.tray.SetStatus(fmt.Sprintf("Clipboard Translator - translating again (%s)%s... (%ds)", a.againLabel, chunk, a.lastTranslSec))
 		return
 	}
 	if a.chunkTotal > 1 {
@@ -1167,15 +1179,7 @@ func (a *app) translateCaptured(profile config.Profile, win uintptr, source stri
 	}
 	reason, direction := profile.Check(source, a.conf.MaxChars)
 	if reason != config.SkipNone {
-		a.cursorHint.Hide()
-		count := utf8.RuneCountInString(source)
-		msg := config.SkipMessage(reason, count, a.conf.MaxChars, profile.Label())
-		log.Printf("skipped (%s): %s", reason, msg)
-		a.setTransientStatus(config.SkipStatus(reason, profile.Label()))
-		if a.shouldNotifySkip(reason) {
-			a.notify("Clipboard Translator", msg, true, platform.NoticeOptions{Origin: origin, ID: platform.NoticeIDHotkey})
-		}
-		a.setTrayStateWithTimeout(platform.TrayProblem, trayProblemDuration)
+		a.reportSkip(profile, source, reason, origin)
 		return
 	}
 	if profile.ActionMode() == config.ActionTidy {
@@ -1189,9 +1193,42 @@ func (a *app) translateCaptured(profile config.Profile, win uintptr, source stri
 		}
 		a.handleResult(result{original: source, translated: textstruct.Tidy(source, rules, profile.PunctStyle),
 			generation: a.generation, window: win, fromSelection: fromSelection,
-			fallback: fallback, capturedAt: capturedAt, action: config.ActionTidy, origin: origin})
+			fallback: fallback, capturedAt: capturedAt, action: config.ActionTidy, origin: origin, profile: profile})
 		return
 	}
+	a.startJob(translationJob{profile: profile, source: source, direction: direction, window: win,
+		fromSelection: fromSelection, fallback: fallback, capturedAt: capturedAt, origin: origin})
+}
+
+// reportSkip says why source is not translated.
+func (a *app) reportSkip(profile config.Profile, source string, reason config.SkipReason, origin platform.NoticeOrigin) {
+	a.cursorHint.Hide()
+	count := utf8.RuneCountInString(source)
+	msg := config.SkipMessage(reason, count, a.conf.MaxChars, profile.Label())
+	log.Printf("skipped (%s): %s", reason, msg)
+	a.setTransientStatus(config.SkipStatus(reason, profile.Label()))
+	if a.shouldNotifySkip(reason) {
+		a.notify("Clipboard Translator", msg, true, platform.NoticeOptions{Origin: origin, ID: platform.NoticeIDHotkey})
+	}
+	a.setTrayStateWithTimeout(platform.TrayProblem, trayProblemDuration)
+}
+
+// translationJob is a text whose direction is decided, ready for the model.
+type translationJob struct {
+	profile       config.Profile
+	source        string // as captured, before newline cleanup
+	direction     languages.Direction
+	window        uintptr
+	fromSelection bool
+	fallback      platform.CaptureFallback
+	capturedAt    time.Time
+	origin        platform.NoticeOrigin
+	retranslation *retranslation // nil for ordinary jobs
+}
+
+// startJob translates job in the background, loading the model first if it was
+// unloaded. The caller has already started a new generation.
+func (a *app) startJob(job translationJob) {
 	if a.modelUnloaded {
 		a.tray.SetStatus("Clipboard Translator - loading model...")
 		a.translating = true
@@ -1219,7 +1256,7 @@ func (a *app) translateCaptured(profile config.Profile, win uintptr, source stri
 				log.Printf("could not load the model again: %v", err)
 				if !fromAPI {
 					// The pointer to the logs comes first: a notification may cut a long reason short.
-					a.notify("Clipboard Translator", "Nothing was translated: the model could not be loaded again. See server.log and translator.log in the app folder. "+err.Error(), true, platform.NoticeOptions{Origin: origin, ID: platform.NoticeIDHotkey})
+					a.notify("Clipboard Translator", "Nothing was translated: the model could not be loaded again. See server.log and translator.log in the app folder. "+err.Error(), true, platform.NoticeOptions{Origin: job.origin, ID: platform.NoticeIDHotkey})
 				}
 			}
 			a.setTrayStateWithTimeout(platform.TrayProblem, trayProblemDuration)
@@ -1287,7 +1324,7 @@ func (a *app) translateCaptured(profile config.Profile, win uintptr, source stri
 	a.cancelCurrent = cancel
 	a.cancelTransientStatus()
 	a.translating, a.translateStart, a.lastTranslSec = true, a.timeNow(), 0
-	action := profile.ActionMode()
+	action := job.profile.ActionMode()
 	if action == config.ActionTelephone {
 		a.telephoneRound = 1
 		a.telephoneTotal = 10
@@ -1296,37 +1333,41 @@ func (a *app) translateCaptured(profile config.Profile, win uintptr, source stri
 	} else {
 		a.chunkIndex, a.chunkTotal = 1, 0
 	}
+	a.againLabel = ""
+	if job.retranslation != nil {
+		a.againLabel = directionLabel(job.direction)
+	}
 	g := a.generation
 	key := a.sup.APIKey() // read here: the supervisor belongs to this thread
-	from := direction.Source
+	from := job.direction.Source
 	if from == "" {
 		from = "auto"
 	}
-	log.Printf("translating %s -> %s", from, direction.Target)
+	log.Printf("translating %s -> %s", from, job.direction.Target)
 	a.updateTranslationStatus()
-	outputMode := profile.OutputMode()
+	outputMode := job.profile.OutputMode()
 	maxTokens := a.conf.MaxTokens
 	budget := chunkBudget(a.conf.MaxChars) // configuration belongs to the UI thread
-	promptText := source
+	promptText := job.source
 	if a.apiFlattened {
 		// The browser fallback has unreliable layout. Keep sentence and size
 		// splitting, but skip cleanup and treat the input as a single paragraph.
-		promptText = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(source)
-	} else if profile.CleanupNewlinesMode() == config.CleanupNewlinesAuto {
-		promptText = textstruct.CleanSpuriousNewlines(source, direction.Source)
+		promptText = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(job.source)
+	} else if job.profile.CleanupNewlinesMode() == config.CleanupNewlinesAuto {
+		promptText = textstruct.CleanSpuriousNewlines(job.source, job.direction.Source)
 	}
 	go func() {
 		var translated string
 		var err error
 		if action == config.ActionTelephone {
-			translated, err = a.translateTelephone(ctx, g, key, promptText, direction, maxTokens, budget, timeout)
+			translated, err = a.translateTelephone(ctx, g, key, promptText, job.direction, maxTokens, budget, timeout)
 		} else {
-			translated, err = a.translatePrompt(ctx, g, key, promptText, direction, maxTokens, budget, timeout)
+			translated, err = a.translatePrompt(ctx, g, key, promptText, job.direction, maxTokens, budget, timeout)
 		}
 		select {
-		case a.results <- result{original: source, translated: translated, generation: g, err: err,
-			direction: direction, window: win, fromSelection: fromSelection, fallback: fallback, output: outputMode,
-			capturedAt: capturedAt, action: action, origin: origin}:
+		case a.results <- result{original: job.source, translated: translated, generation: g, err: err,
+			direction: job.direction, window: job.window, fromSelection: job.fromSelection, fallback: job.fallback, output: outputMode,
+			capturedAt: job.capturedAt, action: action, origin: job.origin, profile: job.profile, retranslation: job.retranslation}:
 		default:
 		}
 	}()
@@ -1347,6 +1388,7 @@ func (a *app) handleResult(res result) {
 	a.chunkTotal = 0
 	a.telephoneRound = 0
 	a.telephoneTotal = 0
+	a.againLabel = ""
 	a.resetIdleTimer()
 	if a.apiReply != nil {
 		text := res.translated
@@ -1381,7 +1423,14 @@ func (a *app) handleResult(res result) {
 	if res.action != config.ActionTelephone && res.translated == res.original {
 		a.cursorHint.Hide()
 		log.Print(noun + " unchanged; clipboard left intact")
-		a.setTransientStatus("Clipboard Translator - " + noun + " is the same as the source; the clipboard still holds the source")
+		if again := res.retranslation; again != nil {
+			// The clipboard may hold the earlier translation, not the source.
+			a.rememberJob(res, again.expect, again.expectKnown)
+			a.setTransientStatus("Clipboard Translator - translating again returned the source text; the clipboard was not changed")
+		} else {
+			a.rememberJob(res, res.original, true)
+			a.setTransientStatus("Clipboard Translator - " + noun + " is the same as the source; the clipboard still holds the source")
+		}
 		if res.action == config.ActionTidy {
 			a.setTrayState(platform.TrayIdle)
 		} else {
@@ -1396,7 +1445,20 @@ func (a *app) handleResult(res result) {
 	if res.output == config.OutputBilingual && res.action != config.ActionTelephone {
 		replacement = formatBilingual(res.original, res.translated)
 	}
-	applied, err := applyTranslation(a.cb, res.original, replacement)
+	expect := res.original
+	var applied, unknown bool
+	var err error
+	switch again := res.retranslation; {
+	case again == nil:
+		applied, err = applyTranslation(a.cb, expect, replacement)
+	case again.expectKnown:
+		// Not applyTranslation: the same text as before is a success here, not
+		// a changed clipboard.
+		expect = again.expect
+		applied, err = a.cb.ReplaceIfUnchanged(expect, replacement)
+	default:
+		unknown = true // nothing to compare with, so nothing may be replaced
+	}
 	if errors.Is(err, platform.ErrClipboardPending) {
 		if a.pendingResult == nil {
 			a.pendingResultDeadline = a.timeNow().Add(8 * time.Second)
@@ -1405,6 +1467,7 @@ func (a *app) handleResult(res result) {
 			a.cursorHint.Hide()
 			a.pendingResult = nil
 			a.hist.Add(historyEntry{Source: res.original, Translated: res.translated, Direction: res.direction})
+			a.rememberJob(res, "", false)
 			a.tray.SetStatus(a.readyTip)
 			a.notify("Clipboard Translator", "Clipboard transfer timed out. The "+noun+" is available in Recent translations.", true, res.notice())
 			a.setTrayStateWithTimeout(platform.TrayProblem, trayProblemDuration)
@@ -1419,6 +1482,7 @@ func (a *app) handleResult(res result) {
 	a.pendingResult = nil
 	if err != nil {
 		a.hist.Add(historyEntry{Source: res.original, Translated: res.translated, Direction: res.direction})
+		a.rememberJob(res, "", false)
 		log.Printf("clipboard check/write failed: %v", err)
 		a.tray.SetStatus(a.readyTip)
 		a.notify("Clipboard Translator", "The "+noun+" is kept in Recent translations in the tray menu. Could not write "+noun+" to the clipboard: "+err.Error(), true, res.notice())
@@ -1427,16 +1491,12 @@ func (a *app) handleResult(res result) {
 	}
 	if !applied {
 		a.hist.Add(historyEntry{Source: res.original, Translated: res.translated, Direction: res.direction})
-		log.Print("clipboard text changed during " + activity + "; result kept in history (new clipboard preserved)")
-		current, readErr := a.cb.Read()
-		if readErr != nil {
-			log.Printf("clipboard change diagnostics: could not read current clipboard: %v", readErr)
+		a.rememberJob(res, "", false)
+		if unknown {
+			log.Print("the clipboard content is not known to be the earlier result; " + noun + " kept in history (clipboard preserved)")
 		} else {
-			var elapsed time.Duration
-			if !res.capturedAt.IsZero() {
-				elapsed = a.timeNow().Sub(res.capturedAt)
-			}
-			log.Printf("clipboard change diagnostics: %s", platform.ClassifyClipboardDiff(res.original, current, elapsed))
+			log.Print("clipboard text changed during " + activity + "; result kept in history (new clipboard preserved)")
+			a.logClipboardDiff(expect, res.capturedAt)
 		}
 		a.tray.SetStatus(a.readyTip)
 		a.notify("Clipboard Translator", "The clipboard changed while "+ongoing+". Your new clipboard text was kept; copy the "+noun+" from Recent translations in the tray menu.", false, res.notice())
@@ -1444,6 +1504,11 @@ func (a *app) handleResult(res result) {
 		return
 	}
 	a.hist.Add(historyEntry{Source: res.original, Translated: res.translated, Direction: res.direction})
+	a.rememberJob(res, replacement, true)
+	if res.retranslation != nil {
+		a.finishRetranslation(res)
+		return
+	}
 	readyStatus := a.readyStatus(res.fallback)
 	if res.action == config.ActionTidy {
 		readyStatus = "Clipboard Translator - tidied text ready (" + platform.PasteShortcut() + ")"
@@ -1462,6 +1527,9 @@ func (a *app) handleResult(res result) {
 			a.tray.SetStatus(readyStatus)
 			a.notify("Clipboard Translator", strings.ToUpper(noun[:1])+noun[1:]+" ready, but it could not be pasted ("+err.Error()+"). Press "+platform.PasteShortcut()+".", true, res.notice())
 			return
+		}
+		if a.lastJob != nil {
+			a.lastJob.pasted = true
 		}
 		log.Print(noun + " pasted")
 		a.tray.SetStatus("Clipboard Translator - " + noun + " pasted")
@@ -1485,6 +1553,20 @@ func (a *app) handleResult(res result) {
 		}
 		a.notify(title, msg, false, platform.NoticeOptions{Origin: res.origin, ID: platform.NoticeIDCompletion})
 	}
+}
+
+// logClipboardDiff logs how the clipboard differs from expect, without its text.
+func (a *app) logClipboardDiff(expect string, capturedAt time.Time) {
+	current, err := a.cb.Read()
+	if err != nil {
+		log.Printf("clipboard change diagnostics: could not read current clipboard: %v", err)
+		return
+	}
+	var elapsed time.Duration
+	if !capturedAt.IsZero() {
+		elapsed = a.timeNow().Sub(capturedAt)
+	}
+	log.Printf("clipboard change diagnostics: %s", platform.ClassifyClipboardDiff(expect, current, elapsed))
 }
 
 // readyStatus is the tray text for a translation that is on the clipboard. A
