@@ -1516,6 +1516,13 @@ func (a *app) handleResult(res result) {
 			readyStatus = "Clipboard Translator - tidied the clipboard text (" + platform.PasteShortcut() + ")"
 		}
 	}
+	leftover := res.retranslation == nil &&
+		res.action != config.ActionTidy && res.action != config.ActionTelephone &&
+		languages.LeftUntranslated(res.direction, res.original, res.translated)
+	if leftover {
+		log.Printf("much of the text was left untranslated (%s -> %s)", res.direction.Source, res.direction.Target)
+		readyStatus = leftoverTooltip
+	}
 	a.setTrayStateWithTimeout(platform.TrayDone, trayDoneDuration)
 	action := decidePaste(a.conf.AutoPaste && !a.desktopStatus().Wayland, res.fromSelection, res.window, a.foreground())
 	switch action {
@@ -1532,7 +1539,9 @@ func (a *app) handleResult(res result) {
 			a.lastJob.pasted = true
 		}
 		log.Print(noun + " pasted")
-		a.tray.SetStatus("Clipboard Translator - " + noun + " pasted")
+		if !leftover {
+			a.tray.SetStatus("Clipboard Translator - " + noun + " pasted")
+		}
 	case pasteWindowChanged:
 		log.Print(noun + " ready; the active window changed, so it was not pasted")
 		a.notify("Clipboard Translator", strings.ToUpper(noun[:1])+noun[1:]+" ready in the clipboard. The active window changed, so it was not pasted. Press "+platform.PasteShortcut()+".", false, res.notice())
@@ -1540,6 +1549,10 @@ func (a *app) handleResult(res result) {
 	default:
 		log.Print(noun+" ready in clipboard (", platform.PasteShortcut(), " to paste)")
 		a.tray.SetStatus(readyStatus)
+	}
+	if leftover && action != pasteWindowChanged {
+		a.finishLeftover(res, action == pasteNow)
+		return
 	}
 	// The fallback notice replaces the completion notice for this result: a
 	// second balloon would take the place of the first on Windows.

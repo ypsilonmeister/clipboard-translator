@@ -134,3 +134,24 @@ func (a *app) finishRetranslation(res result) {
 		a.notify(title, msg, false, o)
 	}
 }
+
+const leftoverTooltip = "Clipboard Translator - much of the text was left untranslated; try Translate again in the menu"
+
+// finishLeftover guides the user toward "Translate again as …" when a
+// language-pair translation left much of the text untranslated (Issue #205 C).
+// The result is already on the clipboard (or pasted); it never retranslates.
+func (a *app) finishLeftover(res result, pasted bool) {
+	reversed, _ := res.direction.Reversed()
+	outcome := "The result is on the clipboard."
+	if pasted {
+		outcome = "The result was pasted."
+	}
+	msg := "Much of the text was left untranslated (" + directionLabel(res.direction) + "). " + outcome +
+		" To translate the other way, choose \"Translate again as " + directionLabel(reversed) + "\" in the tray menu."
+	a.setTrayStateWithTimeout(platform.TrayProblem, trayProblemDuration)
+	a.tray.SetStatus(leftoverTooltip)
+	a.notify("Check the translation direction", msg, false, platform.NoticeOptions{
+		Origin: res.origin,
+		ID:     platform.NoticeIDCompletion,
+	})
+}
