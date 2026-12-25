@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ypsilonmeister/clipboard-translator/internal/config"
+	"github.com/ypsilonmeister/clipboard-translator/internal/languages"
 	"github.com/ypsilonmeister/clipboard-translator/internal/models"
 	"github.com/ypsilonmeister/clipboard-translator/internal/platform"
 	"github.com/ypsilonmeister/clipboard-translator/internal/settings"
@@ -418,5 +419,35 @@ func TestHotkeyProblemMenuLine(t *testing.T) {
 	a.registerStartupHotkey()
 	if items := a.buildMenu(); items[0].ID != cmdSettings {
 		t.Fatalf("without hotkeyProblemMenu the menu starts with Settings: %+v", items[0])
+	}
+}
+
+func TestNoticeLeftoverCarriesJobOrigin(t *testing.T) {
+	a, tray, cb, _, _ := uxApp(t)
+	src := "npm run build и потом npm run test"
+	out := "npm run build, а затем npm run test"
+	cb.text = src
+	a.handleResult(result{
+		original:   src,
+		translated: out,
+		generation: pending(a),
+		direction:  languages.Direction{Source: "en", Target: "ru"},
+		origin:     platform.OriginHotkey,
+	})
+	wantHotkey := platform.NoticeOptions{Origin: platform.OriginHotkey, ID: platform.NoticeIDCompletion}
+	if len(tray.opts) != 1 || tray.lastOpts() != wantHotkey || tray.lastError() {
+		t.Fatalf("hotkey leftover notice: opts=%+v err=%v", tray.opts, tray.errs)
+	}
+	cb.text = src
+	a.handleResult(result{
+		original:   src,
+		translated: out,
+		generation: pending(a),
+		direction:  languages.Direction{Source: "en", Target: "ru"},
+		origin:     platform.OriginOther,
+	})
+	wantMenu := platform.NoticeOptions{Origin: platform.OriginOther, ID: platform.NoticeIDCompletion}
+	if len(tray.opts) != 2 || tray.lastOpts() != wantMenu || tray.lastError() {
+		t.Fatalf("menu leftover notice: opts=%+v err=%v", tray.opts, tray.errs)
 	}
 }

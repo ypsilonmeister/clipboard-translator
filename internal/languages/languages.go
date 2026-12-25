@@ -547,3 +547,73 @@ func DirectionFor(pair []string, s string) (Direction, bool) {
 func SamePair(a, b []string) bool {
 	return len(a) == 2 && len(b) == 2 && (a[0] == b[0] && a[1] == b[1] || a[0] == b[1] && a[1] == b[0])
 }
+
+// LeftUntranslated reports whether a Latin-to-non-Latin translation left at
+// least half of its lowercase Latin prose words unchanged in the output
+// (Issue #205 C, Type E). Type R (non-Latin -> Latin), non-Latin pairs,
+// target-only directions, unknown codes, exact echoes, monolingual inputs, and
+// inputs with fewer than minProseWords prose words all return false.
+func LeftUntranslated(d Direction, source, output string) bool {
+	if _, ok := d.Reversed(); !ok || source == output {
+		return false
+	}
+	src, srcOK := languages[d.Source]
+	dst, dstOK := languages[d.Target]
+	if !srcOK || !dstOK || src.script != "latin" || dst.script == "latin" {
+		return false
+	}
+	if !uses(source, d.Target) || !hasScript(source, "latin") {
+		return false
+	}
+	in := proseLatinWords(source, d.Target)
+	if len(in) < minProseWords {
+		return false
+	}
+	left := make(map[string]int)
+	for _, w := range proseLatinWords(output, d.Target) {
+		left[w]++
+	}
+	kept := 0
+	for _, w := range in {
+		if left[w] > 0 {
+			left[w]--
+			kept++
+		}
+	}
+	return 2*kept >= len(in)
+}
+
+// proseLatinWords extracts lowercase Latin prose words from s, excluding
+// tokens that are non-words, contain digits, contain the target script, fail
+// proseWord, or contain any non-Latin letter. Apostrophes (U+0027, U+2019) are
+// omitted from the delimiter set so contractions are kept intact.
+func proseLatinWords(s, target string) []string {
+	const cjkDelims = "、。，；：？！・「」『』（）［］｛｝【】〔〕《》〈〉“”"
+	var out []string
+	for _, tok := range strings.FieldsFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(cjkDelims, r)
+	}) {
+		if nonWordToken(tok) {
+			continue
+		}
+		// Check digits before proseWord, which trims trailing non-letters and
+		// would otherwise reduce 30s/60s/10x/4K to single letters.
+		if strings.IndexFunc(tok, unicode.IsDigit) >= 0 {
+			continue
+		}
+		if strings.IndexFunc(tok, func(r rune) bool { return inScript(r, target) }) >= 0 {
+			continue
+		}
+		if !proseWord(tok) {
+			continue
+		}
+		w := strings.TrimFunc(tok, func(r rune) bool { return !unicode.IsLetter(r) })
+		if strings.IndexFunc(w, func(r rune) bool {
+			return unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r)
+		}) >= 0 {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out
+}
