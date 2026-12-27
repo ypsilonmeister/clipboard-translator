@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Direction is what to ask the model for. Source is empty for a
@@ -546,4 +547,194 @@ func DirectionFor(pair []string, s string) (Direction, bool) {
 
 func SamePair(a, b []string) bool {
 	return len(a) == 2 && len(b) == 2 && (a[0] == b[0] && a[1] == b[1] || a[0] == b[1] && a[1] == b[0])
+}
+
+// LeftUntranslated reports whether a Latin-to-non-Latin translation left at
+// least half of its lowercase Latin prose words unchanged in the output
+// (Issue #205 C, Type E), except for short quotes in translated prose.
+// Type R (non-Latin -> Latin), non-Latin pairs,
+// target-only directions, unknown codes, exact echoes, monolingual inputs, and
+// inputs with fewer than minProseWords prose words all return false.
+func LeftUntranslated(d Direction, source, output string) bool {
+	if _, ok := d.Reversed(); !ok || source == output {
+		return false
+	}
+	src, srcOK := languages[d.Source]
+	dst, dstOK := languages[d.Target]
+	if !srcOK || !dstOK || src.script != "latin" || dst.script == "latin" {
+		return false
+	}
+	if !uses(source, d.Target) || !hasScript(source, "latin") {
+		return false
+	}
+	in := proseLatinWords(source, d.Target)
+	if len(in) < minProseWords {
+		return false
+	}
+	left := make(map[string]int)
+	for _, w := range proseLatinWords(output, d.Target) {
+		left[w]++
+	}
+	kept := 0
+	keptCount := make(map[string]int)
+	dropped := make(map[string]bool)
+	for _, w := range in {
+		if left[w] > 0 {
+			left[w]--
+			keptCount[w]++
+			kept++
+		} else {
+			dropped[w] = true
+		}
+	}
+	if 2*kept < len(in) {
+		return false
+	}
+
+	// Short quoted commands can account for half the words even when
+	// the surrounding prose was translated. Require all three signals.
+	if len(dropped) < 4 {
+		addDroppedTitles(source, output, d.Target, keptCount, dropped)
+	}
+	if len(dropped) < 4 || maxKeptRun(output, d.Target, keptCount) > 4 {
+		return true
+	}
+	inUnits, inChars := targetSize(source, d.Target)
+	outUnits, outChars := targetSize(output, d.Target)
+	return outUnits <= inUnits || outChars <= inChars
+}
+
+const (
+	cjkDelims      = "、。，；：？！・「」『』（）［］｛｝【】〔〕《》〈〉“”"
+	asciiRunBreaks = ",.;:!?()[]{}\"`"
+)
+
+// Preserve separators so sentence starts and quoted runs can distinguish
+// whitespace from punctuation. Apostrophes stay inside contractions.
+func scanProse(s string, visit func(gap, tok string)) {
+	end, start := 0, -1
+	for i, r := range s {
+		if unicode.IsSpace(r) || strings.ContainsRune(cjkDelims, r) {
+			if start >= 0 {
+				visit(s[end:start], s[start:i])
+				end, start = i, -1
+			}
+		} else if start < 0 {
+			start = i
+		}
+	}
+	if start >= 0 {
+		visit(s[end:start], s[start:])
+	}
+}
+
+// latinWord accepts any case for matching sentence-initial words. Check the
+// whole token first so trimming cannot turn main.go or 30s into prose.
+func latinWord(tok, target string) string {
+	if nonWordToken(tok) || strings.IndexFunc(tok, unicode.IsDigit) >= 0 ||
+		strings.IndexFunc(tok, func(r rune) bool { return inScript(r, target) }) >= 0 {
+		return ""
+	}
+	w := strings.TrimFunc(tok, func(r rune) bool { return !unicode.IsLetter(r) })
+	for _, r := range w {
+		if !unicode.Is(unicode.Latin, r) && r != '\'' && r != '’' && r != '-' {
+			return ""
+		}
+	}
+	return w
+}
+
+// proseLatinWords extracts lowercase Latin prose words from s, excluding
+// tokens that are non-words, contain digits, contain the target script, fail
+// proseWord, or contain any non-Latin letter. Apostrophes (U+0027, U+2019) are
+// omitted from the delimiter set so contractions are kept intact.
+func proseLatinWords(s, target string) []string {
+	var out []string
+	scanProse(s, func(_, tok string) {
+		if w := latinWord(tok, target); proseWord(w) {
+			out = append(out, w)
+		}
+	})
+	return out
+}
+
+// Match titles only against output occurrences left after lowercase matching.
+// For example, the run in "npm run build" cannot also account for "Run".
+func addDroppedTitles(source, output, target string, keptCount map[string]int, dropped map[string]bool) {
+	remaining := make(map[string]int)
+	scanProse(output, func(_, tok string) {
+		if w := latinWord(tok, target); w != "" {
+			remaining[strings.ToLower(w)]++
+		}
+	})
+	for w, n := range keptCount {
+		remaining[w] = max(0, remaining[w]-n)
+	}
+
+	initial := true
+	scanProse(source, func(gap, tok string) {
+		atStart := initial || strings.ContainsAny(gap, "。！？")
+		end := strings.TrimRight(tok, ")]}>\"'”’")
+		initial = strings.HasSuffix(end, ".") || strings.HasSuffix(end, "!") || strings.HasSuffix(end, "?")
+		if !atStart {
+			return
+		}
+		w := latinWord(tok, target)
+		first, size := utf8.DecodeRuneInString(w)
+		if !unicode.IsUpper(first) || size == len(w) {
+			return
+		}
+		for _, r := range w[size:] {
+			if !unicode.IsLower(r) && r != '\'' && r != '’' && r != '-' {
+				return
+			}
+		}
+		w = strings.ToLower(w)
+		if remaining[w] > 0 {
+			remaining[w]--
+		} else {
+			dropped[w] = true
+		}
+	})
+}
+
+// Count every occurrence of a matched word, including extra repetitions.
+// A long untranslated phrase should still trigger the warning.
+func maxKeptRun(output, target string, keptCount map[string]int) int {
+	run, longest := 0, 0
+	scanProse(output, func(gap, tok string) {
+		w := latinWord(tok, target)
+		if !proseWord(w) || keptCount[w] == 0 {
+			run = 0
+			return
+		}
+		lead, trail, _ := strings.Cut(tok, w)
+		if strings.ContainsAny(gap, cjkDelims) || strings.ContainsAny(lead, asciiRunBreaks) {
+			run = 0
+		}
+		run++
+		longest = max(longest, run)
+		if strings.ContainsAny(trail, asciiRunBreaks) {
+			run = 0
+		}
+	})
+	return longest
+}
+
+func targetSize(s, target string) (units, chars int) {
+	scanProse(s, func(_, tok string) {
+		before := chars
+		for _, r := range tok {
+			if inScript(r, target) && !unicode.IsMark(r) {
+				chars++
+			}
+		}
+		if chars > before {
+			units++
+		}
+	})
+	if unspaced[languages[target].script] {
+		units = chars
+	}
+	return units, chars
 }
